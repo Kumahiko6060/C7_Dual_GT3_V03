@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>C7_Dual_003</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Roboto+Condensed:wght@900&display=swap');
+        body { margin: 0; background: #000; color: #fff; font-family: 'Roboto Condensed', sans-serif; height: 100dvh; display: flex; flex-direction: column; padding: 5px 10px; box-sizing: border-box; }
+        #display_area { height: 25vh; display: flex; flex-direction: column; justify-content: space-around; border-bottom: 2px solid #333; margin-bottom: 10px; }
+        .monitor_label { font-size: 4vw; color: #aaa; }
+        .ch_val { font-size: 12vw; text-align: center; font-weight: bold; }
+        .live_text { color: #ff3b30; } 
+        .next_text { color: #007aff; } 
+        .grid-container { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; flex-grow: 1; }
+        .ch_btn { background: #1a1a1a; color: #fff; border: 2px solid #333; font-size: 8vw; border-radius: 10px; font-weight: bold; }
+        .ch_btn.active { background: #ff3b30; border-color: #fff; }
+        #overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 100; display: flex; justify-content: center; align-items: center; }
+        #start_btn { background: #ff3b30; color: #fff; padding: 20px 40px; font-size: 8vw; border-radius: 50px; border: none; }
+    </style>
+</head>
+<body>
+    <div id="overlay"><button id="start_btn" onclick="requestGPS()">START SYSTEM</button></div>
+    <div id="display_area">
+        <div><span class="monitor_label">UPPER (M5_A):</span><div id="val_a" class="ch_val">--</div></div>
+        <div><span class="monitor_label">LOWER (M5_B):</span><div id="val_b" class="ch_val">--</div></div>
+    </div>
+    <div class="grid-container" id="btn_grid"></div>
+
+    <script>
+    const firebaseConfig = { 
+        apiKey: "AIzaSyBtxTh3mcQvqNBGzxU88H12ybeldt4JhQY", 
+        databaseURL: "https://fuji-channel-7-default-rtdb.asia-southeast1.firebasedatabase.app", 
+        projectId: "fuji-channel-7" 
+    };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    const vehicleId = new URLSearchParams(window.location.search).get('id') || 'V03';//車両ID
+
+    const CH_POINTS = [
+        { ch: 0, lat: 35.368794, lng: 138.921989, r: 70 },
+        { ch: 1, lat: 35.373396, lng: 138.929023, r: 60 },
+        { ch: 2, lat: 35.373864, lng: 138.932583, r: 60 },
+        { ch: 3, lat: 35.369631, lng: 138.931540, r: 70 },
+        { ch: 4, lat: 35.368039, lng: 138.927642, r: 50 },
+        { ch: 5, lat: 35.365254, lng: 138.923175, r: 30 },
+        { ch: 6, lat: 35.367930, lng: 138.922679, r: 40 }
+    ];
+
+    let lastSentIdx = -1;
+    let switchCount = 0;
+    let currentA = -1;
+    let currentB = -1;
+
+    const grid = document.getElementById('btn_grid');
+    for(let i=1; i<=12; i++) {
+        const btn = document.createElement('button');
+        btn.className = 'ch_btn'; btn.id = `btn_${i-1}`; btn.innerText = i;
+        btn.onclick = () => updateDualCH(i-1);
+        grid.appendChild(btn);
+    }
+
+    function updateDualCH(currentIdx) {
+        if (currentIdx === lastSentIdx) return; // そもそも地点が変わってなければ無視
+
+        switchCount++;
+        const nextIdx = (currentIdx + 1) % 7;
+        const isALive = (switchCount % 2 !== 0);
+        
+        let newA, newB;
+        if (isALive) {
+            newA = currentIdx; newB = nextIdx;
+            document.getElementById('val_a').className = 'ch_val live_text';
+            document.getElementById('val_b').className = 'ch_val next_text';
+        } else {
+            newA = nextIdx; newB = currentIdx;
+            document.getElementById('val_a').className = 'ch_val next_text';
+            document.getElementById('val_b').className = 'ch_val live_text';
+        }
+
+        // --- Firebase更新 (値が変わった時だけ送信) ---
+        const updates = {};
+        if (newA !== currentA) { updates[`vehicles/${vehicleId}/M5_A`] = newA; currentA = newA; }
+        if (newB !== currentB) { updates[`vehicles/${vehicleId}/M5_B`] = newB; currentB = newB; }
+        
+        updates[`vehicles/${vehicleId}/activeUnit`] = isALive ? "M5_A" : "M5_B";
+        db.ref().update(updates);
+
+        // UI表示
+        document.getElementById('val_a').innerText = `CH ${newA + 1}`;
+        document.getElementById('val_b').innerText = `CH ${newB + 1}`;
+        document.querySelectorAll('.ch_btn').forEach(b => b.classList.remove('active'));
+        document.getElementById(`btn_${currentIdx}`).classList.add('active');
+        lastSentIdx = currentIdx;
+    }
+
+    function requestGPS() {
+        navigator.geolocation.getCurrentPosition(() => {
+            document.getElementById('overlay').style.display = 'none';
+            navigator.geolocation.watchPosition(pos => {
+                const lat = pos.coords.latitude, lng = pos.coords.longitude;
+                CH_POINTS.forEach((pt, index) => {
+                    const dist = Math.sqrt(Math.pow(lat - pt.lat, 2) + Math.pow(lng - pt.lng, 2)) * 111320;
+                    if (dist < pt.r) updateDualCH(index);
+                });
+            }, null, { enableHighAccuracy: true });
+        });
+    }
+    </script>
+</body>
+</html>
